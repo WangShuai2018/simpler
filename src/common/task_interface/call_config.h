@@ -28,7 +28,8 @@
  *
  * `die_sched_policy` / `aic_cluster_count` narrow which launched clusters draw
  * work without changing the launch width; only the A5 percounter runtime honors
- * them. See DieSchedPolicy.
+ * them. See DieSchedPolicy. The TASK_PIN policy instead keeps the whole device
+ * running and uses `die_pin_split` to pin each task to a die by its id.
  *
  * Lives here (rather than chip_worker.h) so distributed task slot state
  * can store it directly without pulling in the full ChipWorker header
@@ -119,6 +120,10 @@ enum class DieSchedPolicy : int32_t {
     ALL = 0,        // every launched cluster draws work; aic_cluster_count must be 0
     DIE_LOCAL = 1,  // aic_cluster_count clusters, all on die 0
     CROSS_DIE = 2,  // aic_cluster_count clusters, half on each die (count must be even)
+    // Keep the whole device drawing work (aic_cluster_count must be 0) but pin each
+    // task to a die by its id: ids below die_pin_split run on die 0, the rest on
+    // die 1. Lets one task graph compare a cross-die schedule against a die-local one.
+    TASK_PIN = 3,
 };
 
 struct CallConfig {
@@ -132,6 +137,7 @@ struct CallConfig {
     int32_t enable_scope_stats = 0;  // writes <output_prefix>/scope_stats/scope_stats.jsonl
     int32_t die_sched_policy = 0;    // DieSchedPolicy
     int32_t aic_cluster_count = 0;   // clusters that draw work; nonzero exactly when die_sched_policy is
+    int32_t die_pin_split = 0;       // TASK_PIN only: task ids < this run on die 0, the rest on die 1
     RuntimeEnv runtime_env;          // per-task ring sizing
     char output_prefix[1024] = {};
 
@@ -161,8 +167,26 @@ struct CallConfig {
 
     void validate_die_sched() const {
         if (die_sched_policy < static_cast<int32_t>(DieSchedPolicy::ALL) ||
-            die_sched_policy > static_cast<int32_t>(DieSchedPolicy::CROSS_DIE)) {
-            throw std::invalid_argument("CallConfig: die_sched_policy must be 0 (all), 1 (die-local) or 2 (cross-die)");
+            die_sched_policy > static_cast<int32_t>(DieSchedPolicy::TASK_PIN)) {
+            throw std::invalid_argument(
+                "CallConfig: die_sched_policy must be 0 (all), 1 (die-local), 2 (cross-die) or 3 (task-pin)"
+            );
+        }
+        if (die_sched_policy == static_cast<int32_t>(DieSchedPolicy::TASK_PIN)) {
+            if (aic_cluster_count != 0) {
+                throw std::invalid_argument(
+                    "CallConfig: task-pin scheduling uses the whole device; aic_cluster_count must be 0"
+                );
+            }
+            if (die_pin_split <= 0) {
+                throw std::invalid_argument("CallConfig: task-pin scheduling requires die_pin_split >= 1");
+            }
+            return;
+        }
+        if (die_pin_split != 0) {
+            throw std::invalid_argument(
+                "CallConfig: die_pin_split is only valid with task-pin scheduling (die_sched_policy=3)"
+            );
         }
         if (die_sched_policy == static_cast<int32_t>(DieSchedPolicy::ALL)) {
             if (aic_cluster_count != 0) {
@@ -181,6 +205,6 @@ struct CallConfig {
 #pragma pack(pop)
 static_assert(sizeof(RuntimeEnv) == RUNTIME_ENV_UINT64_FIELD_COUNT * sizeof(uint64_t), "RuntimeEnv wire layout drift");
 static_assert(
-    sizeof(CallConfig) == 8 * sizeof(int32_t) + RUNTIME_ENV_UINT64_FIELD_COUNT * sizeof(uint64_t) + 1024,
+    sizeof(CallConfig) == 9 * sizeof(int32_t) + RUNTIME_ENV_UINT64_FIELD_COUNT * sizeof(uint64_t) + 1024,
     "CallConfig wire layout drift"
 );

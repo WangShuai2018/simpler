@@ -391,15 +391,15 @@ _OFF_ERROR = 4
 _OFF_CALLABLE = 8
 _OFF_CONFIG = 16
 # Packed CallConfig wire layout — must match call_config.h byte for byte:
-# 8 int32 (aicpu_thread_num, enable_chip_swimlane, enable_dump_args,
+# 9 int32 (aicpu_thread_num, enable_chip_swimlane, enable_dump_args,
 # enable_pmu, enable_dep_gen, enable_scope_stats, die_sched_policy,
-# aic_cluster_count) + uint64
+# aic_cluster_count, die_pin_split) + uint64
 # ring sizing overrides (3 per-ring arrays of RUNTIME_ENV_RING_COUNT:
 # ring_task_window, ring_heap, ring_dep_pool) + 1024-byte NUL-terminated
 # output_prefix. Log config travels separately via ChipWorker.init(log_level) —
 # not on per-task wire.
 _RUNTIME_ENV_UINT64_FIELD_COUNT = 3 * RUNTIME_ENV_RING_COUNT
-_CFG_FMT = struct.Struct("=iiiiiiii" + ("Q" * _RUNTIME_ENV_UINT64_FIELD_COUNT) + "1024s")
+_CFG_FMT = struct.Struct("=iiiiiiiii" + ("Q" * _RUNTIME_ENV_UINT64_FIELD_COUNT) + "1024s")
 # The generation-safe pipeline lease follows CONFIG. Args start after the
 # lease, rounded up to 8 bytes so the first
 # Tensor.data (uint64_t at OFF_ARGS+8) is 8-byte aligned, avoiding
@@ -4844,6 +4844,7 @@ def _read_config_from_mailbox(
         scope_stats,
         die_sched_policy,
         aic_cluster_count,
+        die_pin_split,
         *ring_values,
         prefix_bytes,
     ) = _CFG_FMT.unpack_from(buf, _OFF_CONFIG)
@@ -4859,6 +4860,7 @@ def _read_config_from_mailbox(
     cfg.enable_scope_stats = bool(scope_stats)
     cfg.die_sched_policy = die_sched_policy
     cfg.aic_cluster_count = aic_cluster_count
+    cfg.die_pin_split = die_pin_split
     cfg.runtime_env.ring_task_window = ring_task_window
     cfg.runtime_env.ring_heap = ring_heap
     cfg.runtime_env.ring_dep_pool = ring_dep_pool

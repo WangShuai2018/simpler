@@ -349,11 +349,13 @@ public:
         bool pmu_enabled;
     };
 
-    // CallConfig.die_sched_policy / aic_cluster_count of this bind's run. Binds
-    // without a run, and runtimes other than A5 percounter, see all zeros.
+    // CallConfig.die_sched_policy / aic_cluster_count / die_pin_split of this
+    // bind's run. Binds without a run, and runtimes other than A5 percounter, see
+    // all zeros. die_pin_split is read only when die_sched_policy is TASK_PIN.
     struct ClusterSelection {
         int32_t die_sched_policy;
         int32_t cluster_count;
+        int32_t die_pin_split;
     };
 
     // Native runs supply their own selection before bind. Registration and

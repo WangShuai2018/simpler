@@ -195,6 +195,12 @@ struct ExternalAddresses {
  * `task_count` is the task table's. With Graph tasks, the list counts and
  * `block_total` include every invocation's body, and `graph` sizes the rest.
  */
+// TASK_PIN splits each list's ordinary interval by die, adding at most one extra
+// segment (and ticket) per die beyond the unpinned layout. plan_layout reserves
+// this slack so it need not agree with build_tables on the exact split count.
+inline constexpr uint64_t PERCOUNTER_DIE_SPLIT_MARGIN =
+    static_cast<uint64_t>(PERCOUNTER_LIST_COUNT) * PERCOUNTER_DIE_COUNT;
+
 inline bool plan_layout(
     uint64_t task_count, uint64_t block_total, uint64_t edge_count,
     const uint64_t order_count[PERCOUNTER_CORE_TYPE_COUNT], PercounterLayout *layout, uint64_t mix_task_count = 0,
@@ -208,7 +214,7 @@ inline bool plan_layout(
     if (block_total < task_count) return false;
     if (mix_task_count > order_count[1]) return false;
     if (sync_cohort_count > boundary_task_count || boundary_task_count > task_count ||
-        boundary_task_count > UINT32_MAX - PERCOUNTER_LIST_COUNT)
+        boundary_task_count > UINT32_MAX - PERCOUNTER_LIST_COUNT - PERCOUNTER_DIE_SPLIT_MARGIN)
         return false;
     uint64_t placed = 0;
     for (uint32_t t = 0; t < PERCOUNTER_CORE_TYPE_COUNT; ++t) {
@@ -232,7 +238,9 @@ inline bool plan_layout(
         next.order_count[t] = order_count[t];
     next.mix_task_count = mix_task_count;
     next.boundary_task_count = boundary_task_count;
-    next.ticket_interval_count = std::min(placed - boundary_task_count, boundary_task_count + PERCOUNTER_LIST_COUNT);
+    next.ticket_interval_count = std::min(
+        placed - boundary_task_count, boundary_task_count + PERCOUNTER_LIST_COUNT + PERCOUNTER_DIE_SPLIT_MARGIN
+    );
     next.sync_cohort_count = sync_cohort_count;
     next.table_task_count = table_task_count;
     next.graph_invocation_count = graph.invocation_count;
@@ -254,13 +262,16 @@ inline bool plan_layout(
         !PERCOUNTER_RESERVE(order_count[1], uint64_t, orders_offset[1]) ||
         (mix_task_count != 0 && !PERCOUNTER_RESERVE(SCHEDULER_CLUSTER_CAPACITY, uint64_t, mix_signal_ready_offset)) ||
         !PERCOUNTER_RESERVE(
-            (boundary_task_count + PERCOUNTER_LIST_COUNT + 63) / 64, PercounterClaimSummary, claim_summary_offset
+            (boundary_task_count + PERCOUNTER_LIST_COUNT + PERCOUNTER_DIE_SPLIT_MARGIN + 63) / 64,
+            PercounterClaimSummary, claim_summary_offset
         ) ||
         !PERCOUNTER_RESERVE(sync_cohort_count, PercounterStartBarrier, sync_arrivals_offset) ||
         !PERCOUNTER_RESERVE(sync_cohort_count, uint64_t, sync_notify_offset) ||
         !PERCOUNTER_RESERVE(task_count, PercounterTaskMetadata, metadata_offset) ||
         !PERCOUNTER_RESERVE(task_count, uint64_t, metadata_ready_offset) ||
-        !PERCOUNTER_RESERVE(boundary_task_count + PERCOUNTER_LIST_COUNT, PercounterSegment, segments_offset) ||
+        !PERCOUNTER_RESERVE(
+            boundary_task_count + PERCOUNTER_LIST_COUNT + PERCOUNTER_DIE_SPLIT_MARGIN, PercounterSegment, segments_offset
+        ) ||
         (graph.invocation_count != 0 &&
          (!PERCOUNTER_RESERVE(graph.invocation_count, PercounterGraphInvocation, graph_invocations_offset) ||
           !PERCOUNTER_RESERVE(1, PercounterGraphPrepare, graph_prepare_offset) ||
@@ -389,6 +400,10 @@ struct TaskInput {
     int32_t graph_invocation{-1};
     // Actual kernels; a dependency-only block uses no kernel but still targets AIV.
     uint32_t active_mask{0};
+    // TASK_PIN: the physical die this task is pinned to. PERCOUNTER_DIE_ANY (the
+    // default) leaves it free to every die, so unpinned runs keep the old single
+    // shared interval per list.
+    uint32_t affinity_die{PERCOUNTER_DIE_ANY};
 };
 
 // Fold only top-level joins with no payload, predicate or sync-start.
@@ -774,6 +789,16 @@ inline bool build_tables(
     const auto by_schedule = [&position](int64_t a, int64_t b) {
         return position[static_cast<size_t>(a)] < position[static_cast<size_t>(b)];
     };
+    // TASK_PIN groups each list by die first, then by schedule rank, so one die's
+    // tasks form one contiguous run the segment pass turns into that die's own
+    // interval. Unpinned tasks all carry PERCOUNTER_DIE_ANY, so this stays a plain
+    // rank sort whenever nothing is pinned.
+    const auto by_die_schedule = [&position, tasks](int64_t a, int64_t b) {
+        const uint32_t da = tasks[static_cast<size_t>(a)].affinity_die;
+        const uint32_t db = tasks[static_cast<size_t>(b)].affinity_die;
+        if (da != db) return da < db;
+        return position[static_cast<size_t>(a)] < position[static_cast<size_t>(b)];
+    };
     uint32_t global_rank = 0;
     uint32_t sync_index = 0;
     for (int64_t id : global_order) {
@@ -797,7 +822,7 @@ inline bool build_tables(
     }
     if (sync_index != layout.sync_cohort_count) return fail(BuildStatus::ORDER_COUNT_MISMATCH, -1, -1);
     for (uint32_t l = 0; l < PERCOUNTER_LIST_COUNT; ++l) {
-        std::stable_sort(eligible[l].begin(), eligible[l].end(), by_schedule);
+        std::stable_sort(eligible[l].begin(), eligible[l].end(), by_die_schedule);
         if (entries[l] != list_count[l]) return fail(BuildStatus::ORDER_COUNT_MISMATCH, -1, -1);
         uint64_t cursor = 0;
         for (int64_t id : eligible[l]) {
@@ -827,15 +852,33 @@ inline bool build_tables(
     auto *summaries = region_at<PercounterClaimSummary>(base, layout.claim_summary_offset);
     uint64_t segment_cursor = 0;
     uint64_t ticket_interval = 0;
+    // TASK_PIN tags each order entry by its task's die; graph-body ids fall
+    // outside the input table and stay open to every die (PERCOUNTER_DIE_ANY).
+    const auto die_of = [tasks, task_count](int64_t id) -> uint32_t {
+        return (id >= 0 && static_cast<uint64_t>(id) < task_count) ? tasks[static_cast<size_t>(id)].affinity_die
+                                                                   : PERCOUNTER_DIE_ANY;
+    };
     uint32_t previous_boundary_task[PERCOUNTER_SYNC_DOMAIN_COUNT];
     for (auto &previous : previous_boundary_task)
         previous = PERCOUNTER_NO_BOUNDARY;
     for (uint32_t l = 0; l < PERCOUNTER_LIST_COUNT; ++l) {
         control->segment_begin[l] = segment_cursor;
         uint64_t begin = 0;
+        uint32_t cur_die = list_count[l] != 0 ? die_of(percounter_order_task_id(orders[l][0])) : PERCOUNTER_DIE_ANY;
         for (uint64_t position = 0; position < list_count[l]; ++position) {
             const uint64_t entry = orders[l][position];
             const int64_t id = percounter_order_task_id(entry);
+            const uint32_t task_die = die_of(id);
+            // A die change ends the current ordinary run as its own interval so
+            // each die's lanes draw from their own ticket, never a shared one.
+            if (task_die != cur_die && begin < position) {
+                segments[segment_cursor++] = {
+                    0, static_cast<uint32_t>(begin), static_cast<uint32_t>(position), ticket_interval, cur_die, 0
+                };
+                ++ticket_interval;
+                begin = position;
+            }
+            cur_die = task_die;
             const bool mix = __builtin_popcount(metadata[id].active_mask) > 1;
             if (!percounter_order_is_spmd(entry) && !mix) continue;
             if (mix || metadata[id].sync_index != PERCOUNTER_NO_SYNC) {
@@ -852,7 +895,7 @@ inline bool build_tables(
                 percounter_claim_shape(
                     id, metadata[id].block_num, metadata[id].active_mask, metadata[id].sync_index != PERCOUNTER_NO_SYNC
                 ),
-                static_cast<uint32_t>(begin), static_cast<uint32_t>(position), ticket_interval
+                static_cast<uint32_t>(begin), static_cast<uint32_t>(position), ticket_interval, cur_die, 0
             };
             if (begin < position) ++ticket_interval;
             if (metadata[id].sync_index != PERCOUNTER_NO_SYNC) {
@@ -864,12 +907,16 @@ inline bool build_tables(
         }
         if (begin == list_count[l]) summaries[segment_cursor / 64].closed |= uint64_t{1} << (segment_cursor % 64);
         segments[segment_cursor++] = {
-            0, static_cast<uint32_t>(begin), static_cast<uint32_t>(list_count[l]), ticket_interval
+            0, static_cast<uint32_t>(begin), static_cast<uint32_t>(list_count[l]), ticket_interval, cur_die, 0
         };
         if (begin < list_count[l]) ++ticket_interval;
         control->segment_count[l] = segment_cursor - control->segment_begin[l];
     }
-    if (segment_cursor != boundary_tasks + PERCOUNTER_LIST_COUNT || ticket_interval > layout.ticket_interval_count)
+    // TASK_PIN adds up to PERCOUNTER_DIE_SPLIT_MARGIN extra segments and tickets
+    // over the unpinned layout; plan_layout reserves that slack, so an upper bound
+    // replaces the exact segment count the unpinned build expects.
+    if (segment_cursor > boundary_tasks + PERCOUNTER_LIST_COUNT + PERCOUNTER_DIE_SPLIT_MARGIN ||
+        ticket_interval > layout.ticket_interval_count)
         return fail(BuildStatus::ORDER_COUNT_MISMATCH, -1, -1);
 
     // Templates, back to back, then one record per invocation pointing at its own.

@@ -3765,6 +3765,7 @@ NB_MODULE(_task_interface, m) {
         )
         .def_rw("die_sched_policy", &CallConfig::die_sched_policy)
         .def_rw("aic_cluster_count", &CallConfig::aic_cluster_count)
+        .def_rw("die_pin_split", &CallConfig::die_pin_split)
         .def_prop_rw(
             "output_prefix",
             [](const CallConfig &c) -> std::string {
@@ -3790,7 +3791,8 @@ NB_MODULE(_task_interface, m) {
                << ", enable_scope_stats=" << (self.enable_scope_stats ? "True" : "False");
             if (self.die_sched_policy != 0) {
                 os << ", die_sched_policy=" << self.die_sched_policy
-                   << ", aic_cluster_count=" << self.aic_cluster_count;
+                   << ", aic_cluster_count=" << self.aic_cluster_count
+                   << ", die_pin_split=" << self.die_pin_split;
             }
             if (self.runtime_env.any()) {
                 append_ring_values(os, "runtime_env.ring_task_window", true, self.runtime_env.ring_task_window);

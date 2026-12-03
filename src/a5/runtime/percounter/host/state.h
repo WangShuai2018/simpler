@@ -162,19 +162,24 @@ inline StateSelection select_percounter_state(
     const HostApi::ClusterSelection selection = api != nullptr ? api->cluster_selection() : HostApi::ClusterSelection{};
     const uint32_t launch_clusters = static_cast<uint32_t>(runtime->get_worker_count() / PLATFORM_CORES_PER_BLOCKDIM);
     uint32_t plan_clusters = launch_clusters;
+    const bool pins_tasks = selection.die_sched_policy == static_cast<int32_t>(PercounterDiePolicy::TASK_PIN);
     if (selection.die_sched_policy != 0) {
         if (runtime->dev.chip_swimlane_level >= 2) {
-            LOG_ERROR("A5 percounter: die_sched_policy is unsupported with chip swimlane level >= 2");
+            LOG_ERROR("A5 percounter: die scheduling is unsupported with chip swimlane level >= 2");
             return StateSelection::FAILED;
         }
-        if (selection.cluster_count < 1 || static_cast<uint32_t>(selection.cluster_count) > launch_clusters) {
-            LOG_ERROR(
-                "A5 percounter: aic_cluster_count=%d out of range for %u launched clusters", selection.cluster_count,
-                launch_clusters
-            );
-            return StateSelection::FAILED;
+        // TASK_PIN keeps the whole device drawing work and pins tasks to dies by id
+        // instead of narrowing the cluster count, so it skips the active-set path.
+        if (!pins_tasks) {
+            if (selection.cluster_count < 1 || static_cast<uint32_t>(selection.cluster_count) > launch_clusters) {
+                LOG_ERROR(
+                    "A5 percounter: aic_cluster_count=%d out of range for %u launched clusters", selection.cluster_count,
+                    launch_clusters
+                );
+                return StateSelection::FAILED;
+            }
+            plan_clusters = static_cast<uint32_t>(selection.cluster_count);
         }
-        plan_clusters = static_cast<uint32_t>(selection.cluster_count);
     }
 
     std::vector<TaskInput> inputs(task_count);
@@ -375,6 +380,14 @@ inline StateSelection select_percounter_state(
         }
         return false;
     };
+    if (pins_tasks) {
+        // Host-side TASK_PIN: ids below the split run on die 0, the rest on die 1.
+        // Task id is submission order, which build_graph mints as a topological
+        // order, so this is a stable per-task rule the lanes honor through segments.
+        const uint32_t split = static_cast<uint32_t>(selection.die_pin_split);
+        for (size_t id = 0; id < task_count; ++id)
+            inputs[id].affinity_die = id < split ? 0u : 1u;
+    }
     if (!build_tables(
             inputs.data(), task_count, layout, host_base, device_base, plan_clusters, external, &build, graph_plan, true,
             may_defer
@@ -415,8 +428,10 @@ inline StateSelection select_percounter_state(
     control->arguments_address = device_image + device_segments.scalar_pool;
     // The AICPU reads these after the handshake to place the active set; it fills
     // cluster_slot. build_tables already zeroed both, so the no-policy run is inert.
-    control->die_sched_policy = static_cast<uint32_t>(selection.die_sched_policy);
-    control->active_cluster_count = selection.die_sched_policy != 0 ? plan_clusters : 0;
+    // TASK_PIN leaves the active set at ALL: it runs the whole device and places
+    // tasks through segment die tags, so the AICPU active-set path stays inert.
+    control->die_sched_policy = pins_tasks ? 0u : static_cast<uint32_t>(selection.die_sched_policy);
+    control->active_cluster_count = (!pins_tasks && selection.die_sched_policy != 0) ? plan_clusters : 0;
     for (size_t id = 0; id < task_count; ++id) {
         const auto &input = inputs[id];
         if (input.graph_invocation >= 0 || input.inline_completed || input.published_off_lane || input.active_mask == 0)

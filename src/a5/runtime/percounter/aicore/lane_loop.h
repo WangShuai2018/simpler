@@ -1187,6 +1187,8 @@ inline __aicore__ void percounter_claim(const LaneConfig &cfg, PercounterLaneSta
         }
         if (service_pending) return;
     }
+    // TASK_PIN: a segment tagged with a real die is drawn only by that die's lanes.
+    const uint32_t own_die = get_physical_core_id() / (PLATFORM_AICORE_PER_DIE * PLATFORM_CORES_PER_BLOCKDIM);
     uint32_t summary_word = UINT32_MAX;
     uint64_t closed = 0;
     // Each fresh task is visited once; a retired slot retains its own revisit.
@@ -1205,6 +1207,10 @@ inline __aicore__ void percounter_claim(const LaneConfig &cfg, PercounterLaneSta
             source.segment += skip - 1;
             continue;
         }
+        // Skip segments pinned to another die; PERCOUNTER_DIE_ANY stays open to all.
+        const uint32_t seg_die =
+            static_cast<uint32_t>(percounter_gm_read_immutable_word(&cfg.segments[segment_index].die));
+        if (seg_die != PERCOUNTER_DIE_ANY && seg_die != own_die) continue;
         const bool loaded_now = source.loaded_segment != scan;
         if (loaded_now) {
             source.task_shape = percounter_gm_read(cfg.segments[segment_index].task_shape);

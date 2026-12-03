@@ -285,8 +285,13 @@ struct PercounterSegment {
     uint32_t begin;
     uint32_t end;
     uint64_t ticket_begin;
+    // Owning die for a TASK_PIN run, or PERCOUNTER_DIE_ANY when the interval is
+    // open to every lane. `pad` keeps the struct 8-byte aligned and must stay
+    // zeroed. Zero is a valid die number, so every writer sets `die` explicitly.
+    uint32_t die;
+    uint32_t pad;
 };
-static_assert(sizeof(PercounterSegment) == 24);
+static_assert(sizeof(PercounterSegment) == 32);
 static_assert(std::is_trivially_copyable_v<PercounterSegment> && std::is_standard_layout_v<PercounterSegment>);
 
 // Zero denotes a tail interval. Every boundary task has at least one block.
@@ -308,12 +313,22 @@ inline constexpr uint32_t PERCOUNTER_SYNC_DOMAIN_COUNT = 3;  // AIC, ordinary AI
 // cluster_slot entry for a launched cluster the die-affinity active set excludes.
 inline constexpr uint8_t PERCOUNTER_CLUSTER_IDLE = 0xFF;
 
+// Per-task die pin (TASK_PIN). A segment tagged with a real die number is drawn
+// only by lanes on that physical die; PERCOUNTER_DIE_ANY leaves the segment open
+// to every lane, which is the default for runs that do not pin tasks.
+inline constexpr uint32_t PERCOUNTER_DIE_ANY = 0xFFFFFFFFU;
+inline constexpr uint32_t PERCOUNTER_DIE_COUNT = 2;  // A5 has two physical dies
+
 // Values of PercounterControl::die_sched_policy. The host copies them straight
 // from CallConfig::DieSchedPolicy, so the two enumerations must agree.
 enum class PercounterDiePolicy : uint32_t {
     ALL = 0,        // every launched cluster draws work; cluster_slot is unread
     DIE_LOCAL = 1,  // active_cluster_count clusters, all on die 0
     CROSS_DIE = 2,  // active_cluster_count clusters, half on each die
+    // TASK_PIN pins each task to a die via its segment's die field and keeps the
+    // whole device drawing work, so the host writes ALL (0) to control here; the
+    // value exists only to keep the numbering in step with CallConfig::DieSchedPolicy.
+    TASK_PIN = 3,
 };
 
 /** One body task of a Graph template. */

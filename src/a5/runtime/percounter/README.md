@@ -152,6 +152,31 @@ physical launch block, which the full-width allocation already covers.
 `tests/st/a5/percounter/die_affinity` runs on hardware only; sim is one die and
 supports `DIE_LOCAL` alone.
 
+### Task-to-die pinning (TASK_PIN)
+
+`DIE_LOCAL`/`CROSS_DIE` narrow *how many* clusters draw work. `TASK_PIN` instead
+keeps the whole device running and pins *each task* to a die, so one task graph
+can be compared under a cross-die free-for-all schedule against a die-local one.
+`CallConfig.die_pin_split` carries the rule: a task whose id is below the split
+runs on die 0, the rest on die 1. Task id is submission order, which `build_graph`
+mints as a topological order, so this is a stable per-task label. It leaves
+`control.die_sched_policy` at ALL — the active-set path above stays inert.
+
+The label rides into the tables as `TaskInput::affinity_die`, which
+`select_percounter_state` fills by id. `build_tables` sorts each list by
+`(affinity_die, schedule rank)` so one die's tasks form a contiguous run, then
+ends an interval wherever the die changes, tagging each `PercounterSegment` with
+its owning die (`PERCOUNTER_DIE_ANY` when unpinned). Each die therefore gets its
+own interval and ticket counter, never a shared one. The split adds at most
+`PERCOUNTER_DIE_SPLIT_MARGIN` extra segments/tickets per plan, which `plan_layout`
+reserves. On the lane, `run_percounter_lane` computes `own_die = physical_core_id
+/ 54` and skips any segment whose die is neither `PERCOUNTER_DIE_ANY` nor its own,
+so a die draws only its own tasks. Cross-die edges (e.g. chain 0 feeding chain 1)
+need no special handling: they resolve through the usual GM fanin counters.
+
+Because `TASK_PIN` pins some tasks to die 1, it needs the launch to span both
+dies and is hardware-only; on single-die sim those tasks would never be drawn.
+
 ## Shared record lifetime
 
 AIV0 writes a descriptor and release-publishes its generation. Each actual
