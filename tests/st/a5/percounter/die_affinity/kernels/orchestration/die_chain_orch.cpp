@@ -64,9 +64,11 @@ __attribute__((visibility("default"))) void aicpu_orchestration_entry(const Chip
     for (uint32_t j = 0; j < chain_len; ++j) {
         const uint32_t out_row = j;
         const uint32_t in_row = (j == 0) ? init_row : (j - 1);
+        const auto in_tile = buf.slice(0, in_row, in_row + 1);
+        const auto out_tile = buf.slice(0, out_row, out_row + 1);
         CoreTaskArgs task;
-        task.add_input(buf.slice(0, in_row, in_row + 1));
-        task.add_output(buf.slice(0, out_row, out_row + 1));
+        task.add_input(in_tile);
+        task.add_output(out_tile);
         task.add_scalar(one.u64);
         rt_submit_aiv_task(kAddScalar, task);
     }
@@ -76,17 +78,21 @@ __attribute__((visibility("default"))) void aicpu_orchestration_entry(const Chip
         const uint32_t out_row = chain_len + j;
         const bool has_cross = (j % cross_stride == 0);
         const bool has_local = (j >= 1);
+        const auto out_tile = buf.slice(0, out_row, out_row + 1);
         if (has_local && has_cross) {
+            const auto local_tile = buf.slice(0, chain_len + j - 1, chain_len + j);  // within-chain producer
+            const auto cross_tile = buf.slice(0, j, j + 1);                         // cross-chain producer (chain 0)
             CoreTaskArgs task;
-            task.add_input(buf.slice(0, chain_len + j - 1, chain_len + j));  // within-chain producer
-            task.add_input(buf.slice(0, j, j + 1));                         // cross-chain producer (chain 0)
-            task.add_output(buf.slice(0, out_row, out_row + 1));
+            task.add_input(local_tile);
+            task.add_input(cross_tile);
+            task.add_output(out_tile);
             rt_submit_aiv_task(kAdd, task);
         } else {
             const uint32_t in_row = has_cross ? j : (chain_len + j - 1);
+            const auto in_tile = buf.slice(0, in_row, in_row + 1);
             CoreTaskArgs task;
-            task.add_input(buf.slice(0, in_row, in_row + 1));
-            task.add_output(buf.slice(0, out_row, out_row + 1));
+            task.add_input(in_tile);
+            task.add_output(out_tile);
             task.add_scalar(one.u64);
             rt_submit_aiv_task(kAddScalar, task);
         }
