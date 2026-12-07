@@ -97,6 +97,9 @@ struct Buffer {
     bool repeat;
     std::vector<uint8_t> initial;
     std::vector<uint8_t> host;
+    DataType dtype;
+    uint32_t ndims;
+    uint32_t shape[MAX_TENSOR_DIMS];
 };
 
 using DeviceMemset = int (*)(void *, size_t, int32_t, size_t);
@@ -340,6 +343,23 @@ int run(int argc, char **argv) {
         setenv("DSV41_LAST_TASK", last.c_str(), 1);
         setenv("DSV41_PLAN_PATH", (bundle / ("plan-rank" + std::to_string(rank) + ".bin")).c_str(), 1);
     }
+    // A copies.txt bundle replays its slice twice in one launch. The second
+    // replay shares read-only tensors and gets its own initialized copy of each
+    // listed writable tensor, appended after the manifest tensors.
+    std::vector<size_t> copy_source;
+    if (fs::exists(bundle / "copies.txt")) {
+        if (!snapshot) throw std::runtime_error("A second concurrent replay requires a snapshot bundle");
+        std::ifstream list(bundle / "copies.txt");
+        std::string joined;
+        for (size_t index; list >> index;) {
+            copy_source.push_back(index);
+            joined += (joined.empty() ? "" : ",") + std::to_string(index);
+        }
+        if (copy_source.empty()) throw std::runtime_error("copies.txt lists no tensors");
+        setenv("DSV41_COPY_TENSORS", joined.c_str(), 1);
+    } else {
+        unsetenv("DSV41_COPY_TENSORS");
+    }
     if (level < 0 || level > 4 || warmup < 0 || rounds < 1) {
         throw std::runtime_error("Invalid profiling level or iteration count");
     }
@@ -419,6 +439,9 @@ int run(int argc, char **argv) {
             shape[dim] = read<uint32_t>(manifest);
         Buffer buffer{};
         buffer.bytes = bytes;
+        buffer.dtype = dtype;
+        buffer.ndims = ndims;
+        std::copy(std::begin(shape), std::end(shape), std::begin(buffer.shape));
         if (kind == "COMM") {
             const size_t offset = read<size_t>(manifest);
             if (offset > window_bytes || bytes > window_bytes - offset) {
@@ -454,6 +477,22 @@ int run(int argc, char **argv) {
         );
         args.add_tensor(tensor);
     }
+    if (!copy_source.empty() && static_cast<size_t>(registered->sig_count()) != tensor_count + copy_source.size())
+        throw std::runtime_error("copies.txt does not match the repacked callable signature");
+    for (size_t index : copy_source) {
+        if (index >= tensor_count || !writable(index) || !buffers[index].owned)
+            throw std::runtime_error("copies.txt must list writable device tensors");
+        Buffer copy = buffers[index];
+        copy.address = worker.malloc(copy.bytes);
+        initialize(worker, fill, copy.address, copy.bytes, copy.initial, copy.repeat);
+        ChipTensor tensor;
+        tensor.init_external(
+            reinterpret_cast<void *>(copy.address), copy.bytes, copy.shape, copy.ndims, copy.dtype,
+            AddressSpace::DEVICE, TensorTransfer::NONE
+        );
+        args.add_tensor(tensor);
+        buffers.push_back(std::move(copy));
+    }
     const size_t scalar_count = read<size_t>(manifest);
     for (size_t i = 0; i < scalar_count; ++i) {
         const auto kind = read<std::string>(manifest);
@@ -470,6 +509,10 @@ int run(int argc, char **argv) {
         const auto index = read<size_t>(manifest);
         if (index >= buffers.size()) throw std::runtime_error("Invalid output index");
         checked.push_back(index);
+    }
+    for (size_t j = 0; j < copy_source.size(); ++j) {
+        if (std::find(checked.begin(), checked.end(), copy_source[j]) != checked.end())
+            checked.push_back(tensor_count + j);
     }
     auto reset_inputs = [&] {
         for (size_t i = 0; i < buffers.size(); ++i) {
@@ -506,7 +549,8 @@ int run(int argc, char **argv) {
     auto check_reference = [&] {
         for (size_t i = 0; i < buffers.size(); ++i) {
             if (!writable(i) || !buffers[i].host.empty()) continue;
-            const auto expected = read_binary(reference_dir / (std::to_string(i) + ".bin"));
+            const size_t source = i < tensor_count ? i : copy_source[i - tensor_count];
+            const auto expected = read_binary(reference_dir / (std::to_string(source) + ".bin"));
             const auto actual = read_buffer(buffers[i]);
             const bool equal = expected.size() == 1 ? std::all_of(
                                                           actual.begin(), actual.end(),
@@ -619,7 +663,8 @@ int run(int argc, char **argv) {
            << ",\"rounds\":" << rounds << ",\"snapshot_inputs\":" << (snapshot ? "true" : "false")
            << ",\"ranks\":" << ranks << ",\"execution\":\"" << (native_moe ? "native_moe_host_control" : "replay")
            << "\""
-           << ",\"numerical_validation\":" << (native_moe ? "false" : "true") << "}\n";
+           << ",\"numerical_validation\":" << (native_moe ? "false" : "true")
+           << ",\"copies\":" << (copy_source.empty() ? 1 : 2) << "}\n";
     return 0;
 }
 }  // namespace

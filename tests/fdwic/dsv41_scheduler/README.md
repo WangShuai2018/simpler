@@ -483,6 +483,23 @@ padding, so model kernels retain their original offsets in the uploaded
 callable image. Packing rejects an adapter larger than that slot. This does
 not promise identical absolute device addresses or cache state across launches.
 
+To run two copies of one snapshot slice concurrently in a single launch, derive a
+second bundle that links the original files and repacks the callable:
+
+```bash
+python3 "$DSV41/production/prepare_copies.py" \
+  "$DSV41/build/prepared/cases/pypto_lib_latest/swa" \
+  "$DSV41/build/prepared/cases/pypto_lib_latest/swa_x2" --copies 2
+```
+
+The runner gives the second replay its own initialized copy of every writable
+device tensor listed in `copies.txt`; read-only tensors such as weights are
+shared. Both copies are validated against the same reference, the second
+replay's task mapping is written to `source-task-map.txt.copy2`, and its tasks
+follow the first copy's runtime ids, so `--die-pin-split=N` with `N` equal to the
+first copy's task count places one copy on each die. The slice must not contain
+scope records. `--copies 1` repacks the same adapter without a second copy.
+
 ## Audit and compare
 
 Audit the generated graphs and convert L1/L3 traces with the production tools:
