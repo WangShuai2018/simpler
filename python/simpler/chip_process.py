@@ -33,6 +33,7 @@ _CONFIG_FIELDS = (
     "die_sched_policy",
     "aic_cluster_count",
     "die_pin_split",
+    "die_pin_die1_tasks",
     "output_prefix",
 )
 _RUNTIME_FIELDS = ("ring_task_window", "ring_heap", "ring_dep_pool")

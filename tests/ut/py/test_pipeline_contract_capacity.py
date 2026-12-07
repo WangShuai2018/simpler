@@ -39,6 +39,7 @@ _CONTRACT_ABI_VERSION = 2
 
 # RUNTIME_ENV_FIELD_GROUPS(3) * RUNTIME_ENV_RING_COUNT(4).
 _RUNTIME_ENV_UINT64_FIELDS = 12
+_DIE_PIN_MASK_WORDS = 16
 _OUTPUT_PREFIX_BYTES = 1024
 
 
@@ -70,6 +71,10 @@ class _CallConfig(ctypes.Structure):
         ("enable_pmu", ctypes.c_int32),
         ("enable_dep_gen", ctypes.c_int32),
         ("enable_scope_stats", ctypes.c_int32),
+        ("die_sched_policy", ctypes.c_int32),
+        ("aic_cluster_count", ctypes.c_int32),
+        ("die_pin_split", ctypes.c_int32),
+        ("die_pin_mask", ctypes.c_uint64 * _DIE_PIN_MASK_WORDS),
         ("runtime_env", ctypes.c_uint64 * _RUNTIME_ENV_UINT64_FIELDS),
         ("output_prefix", ctypes.c_char * _OUTPUT_PREFIX_BYTES),
     ]

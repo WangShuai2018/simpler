@@ -24,7 +24,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from _task_interface import CallConfig, RuntimeEnv, _ChipWorker  # pyright: ignore[reportMissingImports]
+from _task_interface import (  # pyright: ignore[reportMissingImports]
+    DIE_PIN_MASK_WORDS,
+    CallConfig,
+    RuntimeEnv,
+    _ChipWorker,
+)
 from simpler.buffer import Buffer
 from simpler.task_interface import (
     ArgDirection,
@@ -150,6 +155,31 @@ class TestCallConfig:
         config = CallConfig()
         with pytest.raises(ValueError):
             config.runtime_env.ring_task_window = [16, 32, 64]  # must be exactly 4 entries
+
+    def test_die_pin_die1_tasks_roundtrip_and_validation(self):
+        from simpler.chip_process import _pack_config, _unpack_config  # noqa: PLC0415
+
+        config = CallConfig()
+        assert config.die_pin_die1_tasks == []
+        config.die_sched_policy = 3
+        config.die_pin_die1_tasks = [26, 16, 18, 19, 25, 25]
+        assert config.die_pin_die1_tasks == [16, 18, 19, 25, 26]
+        config.validate()
+        assert "die_pin_die1_tasks=[16, 18, 19, 25, 26]" in repr(config)
+        assert _unpack_config(_pack_config(config)).die_pin_die1_tasks == [16, 18, 19, 25, 26]
+        with pytest.raises(ValueError):
+            config.die_pin_die1_tasks = [3, 1024]
+        # A rejected assignment leaves the previous mask in place.
+        assert config.die_pin_die1_tasks == [16, 18, 19, 25, 26]
+        config.die_pin_split = 23
+        with pytest.raises(ValueError):
+            config.validate()
+        config.die_pin_split = 0
+        config.die_sched_policy = 0
+        with pytest.raises(ValueError):
+            config.validate()
+        config.die_pin_die1_tasks = []
+        config.validate()
 
     @pytest.mark.parametrize(
         ("field", "value"),
@@ -3215,6 +3245,13 @@ class TestChipWorkerPython:
 # ============================================================================
 
 
+def _die_pin_mask_words(cfg):
+    words = [0] * DIE_PIN_MASK_WORDS
+    for task_id in cfg.die_pin_die1_tasks:
+        words[task_id // 64] |= 1 << (task_id % 64)
+    return words
+
+
 class TestMailboxConfigRoundtrip:
     def test_config_roundtrip(self):
         # Guards the worker mailbox ABI: pack a CallConfig with _CFG_FMT, then
@@ -3238,6 +3275,8 @@ class TestMailboxConfigRoundtrip:
         cfg.runtime_env.ring_task_window = [16, 32, 128, 256]
         cfg.runtime_env.ring_heap = [1024, 2048, 4096, 8192]
         cfg.runtime_env.ring_dep_pool = [64, 128, 256, 512]
+        cfg.die_sched_policy = 3
+        cfg.die_pin_die1_tasks = [16, 18, 19, 25, 26, 1023]
         cfg.output_prefix = "/tmp/out"
 
         buf = bytearray(_OFF_CONFIG + _CFG_FMT.size)
@@ -3250,6 +3289,10 @@ class TestMailboxConfigRoundtrip:
             cfg.enable_pmu,
             int(cfg.enable_dep_gen),
             int(cfg.enable_scope_stats),
+            cfg.die_sched_policy,
+            cfg.aic_cluster_count,
+            cfg.die_pin_split,
+            *_die_pin_mask_words(cfg),
             *cfg.runtime_env.ring_task_window,
             *cfg.runtime_env.ring_heap,
             *cfg.runtime_env.ring_dep_pool,
@@ -3266,6 +3309,9 @@ class TestMailboxConfigRoundtrip:
         assert decoded.runtime_env.ring_task_window == [16, 32, 128, 256]
         assert decoded.runtime_env.ring_heap == [1024, 2048, 4096, 8192]
         assert decoded.runtime_env.ring_dep_pool == [64, 128, 256, 512]
+        assert decoded.die_sched_policy == 3
+        assert decoded.die_pin_split == 0
+        assert decoded.die_pin_die1_tasks == [16, 18, 19, 25, 26, 1023]
         assert decoded.output_prefix == "/tmp/out"
         ranked = _read_config_from_mailbox(memoryview(buf), chip_rank=2, capture_index=7)
         assert ranked.output_prefix == "/tmp/out/rank2/d7"
@@ -3315,6 +3361,10 @@ class TestMailboxConfigRoundtrip:
                 cfg.enable_pmu,
                 int(cfg.enable_dep_gen),
                 int(cfg.enable_scope_stats),
+                cfg.die_sched_policy,
+                cfg.aic_cluster_count,
+                cfg.die_pin_split,
+                *_die_pin_mask_words(cfg),
                 *cfg.runtime_env.ring_task_window,
                 *cfg.runtime_env.ring_heap,
                 *cfg.runtime_env.ring_dep_pool,

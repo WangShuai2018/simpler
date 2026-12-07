@@ -2234,6 +2234,7 @@ NB_MODULE(_task_interface, m) {
     m.attr("MAX_TENSOR_DIMS") = MAX_TENSOR_DIMS;
     m.attr("MAX_REGISTERED_CALLABLE_IDS") = MAX_REGISTERED_CALLABLE_IDS;
     m.attr("RUNTIME_ENV_RING_COUNT") = RUNTIME_ENV_RING_COUNT;
+    m.attr("DIE_PIN_MASK_WORDS") = DIE_PIN_MASK_WORDS;
 #if SIMPLER_HOST_STRACE
     m.attr("HOST_STRACE_ENABLED") = true;
 #else
@@ -3766,6 +3767,26 @@ NB_MODULE(_task_interface, m) {
         .def_rw("die_sched_policy", &CallConfig::die_sched_policy)
         .def_rw("aic_cluster_count", &CallConfig::aic_cluster_count)
         .def_rw("die_pin_split", &CallConfig::die_pin_split)
+        // TASK_PIN per-task die: the ids whose die_pin_mask bit is set (die 1).
+        // Assigning replaces the whole mask; an out-of-range id raises and leaves
+        // the previous mask in place.
+        .def_prop_rw(
+            "die_pin_die1_tasks",
+            [](const CallConfig &c) {
+                std::vector<int32_t> ids;
+                for (int32_t id = 0; id < DIE_PIN_MASK_TASKS; ++id) {
+                    if (c.die_pin_on_die1(id)) ids.push_back(id);
+                }
+                return ids;
+            },
+            [](CallConfig &c, const std::vector<int32_t> &ids) {
+                CallConfig staged;
+                for (int32_t id : ids)
+                    staged.pin_task_to_die1(id);
+                for (int i = 0; i < DIE_PIN_MASK_WORDS; ++i)
+                    c.die_pin_mask[i] = staged.die_pin_mask[i];
+            }
+        )
         .def_prop_rw(
             "output_prefix",
             [](const CallConfig &c) -> std::string {
@@ -3793,6 +3814,16 @@ NB_MODULE(_task_interface, m) {
                 os << ", die_sched_policy=" << self.die_sched_policy
                    << ", aic_cluster_count=" << self.aic_cluster_count
                    << ", die_pin_split=" << self.die_pin_split;
+                if (self.die_pin_mask_any()) {
+                    os << ", die_pin_die1_tasks=[";
+                    const char *separator = "";
+                    for (int32_t id = 0; id < DIE_PIN_MASK_TASKS; ++id) {
+                        if (!self.die_pin_on_die1(id)) continue;
+                        os << separator << id;
+                        separator = ", ";
+                    }
+                    os << "]";
+                }
             }
             if (self.runtime_env.any()) {
                 append_ring_values(os, "runtime_env.ring_task_window", true, self.runtime_env.ring_task_window);
