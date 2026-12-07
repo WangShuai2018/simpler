@@ -177,7 +177,11 @@ own interval and ticket counter, never a shared one. The split adds at most
 `PERCOUNTER_DIE_SPLIT_MARGIN` extra segments/tickets per plan, which `plan_layout`
 reserves. On the lane, `run_percounter_lane` computes `own_die = physical_core_id
 / 54` and skips any segment whose die is neither `PERCOUNTER_DIE_ANY` nor its own,
-so a die draws only its own tasks. Cross-die edges (e.g. chain 0 feeding chain 1)
+so a die draws only its own tasks. The publication boundary chains still run in
+global rank order across both dies, so the floor walk treats a boundary pinned to
+the other die as released: this lane can never take a block from it, and waiting
+on it would hold a die's MIX and cohort publication behind work only the other
+die can claim. Cross-die edges (e.g. chain 0 feeding chain 1)
 need no special handling: they resolve through the usual GM fanin counters.
 The terminal pipeline places its steps over every launched cluster without
 reading segment tags, so `build_tables` does not plan one when any task carries

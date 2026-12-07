@@ -1106,6 +1106,18 @@ inline __aicore__ uint32_t percounter_owner_rank(const LaneConfig &cfg, uint32_t
     return static_cast<uint32_t>(cfg.cluster_index) * cfg.aiv_per_cluster + static_cast<uint32_t>(cfg.cluster_lane - 1);
 }
 
+inline __aicore__ uint32_t percounter_own_die() {
+    return get_physical_core_id() / (PLATFORM_AICORE_PER_DIE * PLATFORM_CORES_PER_BLOCKDIM);
+}
+
+// TASK_PIN: a segment tagged with a real die is drawn only by that die's lanes;
+// PERCOUNTER_DIE_ANY stays open to all.
+inline __aicore__ bool
+percounter_segment_on_other_die(const LaneConfig &cfg, uint32_t segment_index, uint32_t own_die) {
+    const uint32_t die = static_cast<uint32_t>(percounter_gm_read_immutable_word(&cfg.segments[segment_index].die));
+    return die != PERCOUNTER_DIE_ANY && die != own_die;
+}
+
 /**
  * Take this owner's statically assigned block without drawing a ticket. The
  * boundary is exactly as wide as its domain, so block `rank` belongs to the
@@ -1187,8 +1199,7 @@ inline __aicore__ void percounter_claim(const LaneConfig &cfg, PercounterLaneSta
         }
         if (service_pending) return;
     }
-    // TASK_PIN: a segment tagged with a real die is drawn only by that die's lanes.
-    const uint32_t own_die = get_physical_core_id() / (PLATFORM_AICORE_PER_DIE * PLATFORM_CORES_PER_BLOCKDIM);
+    const uint32_t own_die = percounter_own_die();
     uint32_t summary_word = UINT32_MAX;
     uint64_t closed = 0;
     // Each fresh task is visited once; a retired slot retains its own revisit.
@@ -1207,10 +1218,7 @@ inline __aicore__ void percounter_claim(const LaneConfig &cfg, PercounterLaneSta
             source.segment += skip - 1;
             continue;
         }
-        // Skip segments pinned to another die; PERCOUNTER_DIE_ANY stays open to all.
-        const uint32_t seg_die =
-            static_cast<uint32_t>(percounter_gm_read_immutable_word(&cfg.segments[segment_index].die));
-        if (seg_die != PERCOUNTER_DIE_ANY && seg_die != own_die) continue;
+        if (percounter_segment_on_other_die(cfg, segment_index, own_die)) continue;
         const bool loaded_now = source.loaded_segment != scan;
         if (loaded_now) {
             source.task_shape = percounter_gm_read(cfg.segments[segment_index].task_shape);
@@ -1307,7 +1315,8 @@ inline __aicore__ void percounter_claim(const LaneConfig &cfg, PercounterLaneSta
  * carrying the sector bits claim, which can precede a lower rank's scan -- so
  * exhaustion proves nothing there, and only the claim cursor passing the
  * boundary does. Passing it means this lane took its block or owns none, and
- * the revisit path never returns to a static boundary.
+ * the revisit path never returns to a static boundary. A boundary pinned to the
+ * other die is released from the start: the claim scan never draws from it.
  */
 inline __aicore__ uint32_t percounter_source_floor(const LaneConfig &cfg, PercounterSource &source, bool mix_only) {
     const uint32_t list = cfg.cluster_lane == 0 ? 0 : 1;
@@ -1329,9 +1338,10 @@ inline __aicore__ uint32_t percounter_source_floor(const LaneConfig &cfg, Percou
                 (shape & (uint64_t{8} << 32)) != 0, blocks
             );
         }
-        const bool released = cursor.statically_assigned ?
-                                  source.segment > index - cfg.segment_begin[list] :
-                                  percounter_claim_exhausted(percounter_claim_closed(cfg, index - list));
+        const bool released = percounter_segment_on_other_die(cfg, index, percounter_own_die()) ||
+                              (cursor.statically_assigned ?
+                                   source.segment > index - cfg.segment_begin[list] :
+                                   percounter_claim_exhausted(percounter_claim_closed(cfg, index - list)));
         if (!released) {
             if (cursor.block_count == 0) {
                 cursor.block_count = blocks;

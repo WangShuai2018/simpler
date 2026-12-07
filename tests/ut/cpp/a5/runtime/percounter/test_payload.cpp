@@ -34,6 +34,7 @@ alignas(64) std::array<uint8_t, 4096> registers{};
 std::function<void(int64_t *)> execute;
 std::function<void()> on_poll;
 thread_local void *current_context = nullptr;
+uint32_t simulated_physical_core_id = 0;
 int bind_context(void *context) {
     current_context = context;
     return 0;
@@ -2367,6 +2368,28 @@ TEST(PercounterAcquire, TerminalPipelineYieldsToPinnedDies) {
         EXPECT_EQ(boundary_die[id], inputs[id].affinity_die) << "task " << id;
 }
 
+TEST(PercounterAcquire, PinnedMixIsNotHeldByAnotherDiesUnclaimedMix) {
+    std::vector<TaskInput> inputs{task(3, 4), task(3, 4)};
+    inputs[0].affinity_die = 0;
+    inputs[1].affinity_die = 1;
+    Fixture f(inputs);
+    ASSERT_LT(f.cfg[0].metadata[0].global_order_id, f.cfg[0].metadata[1].global_order_id);
+    // Only cluster 1 runs, on die 1: it can never draw the earlier die-0 MIX,
+    // so that task's unclaimed blocks must not hold its own MIX back.
+    struct ResetCore {
+        ~ResetCore() { simulated_physical_core_id = 0; }
+    } reset;
+    simulated_physical_core_id = PLATFORM_AICORE_PER_DIE * PLATFORM_CORES_PER_BLOCKDIM;
+    for (int round = 0; round < 200 && !f.completed(1); ++round)
+        for (int lane = 3; lane < 6; ++lane)
+            f.step(lane);
+    EXPECT_TRUE(f.completed(1));
+    EXPECT_FALSE(f.completed(0));
+    EXPECT_EQ(f.calls.size(), 8U);
+    for (const auto &call : f.calls)
+        EXPECT_EQ(call[0], 1);
+}
+
 TEST(PercounterAcquire, TerminalPipelinePreservesDeferredPrefixProgress) {
     const int32_t required = 0;
     const int32_t vector_id = 2;
@@ -3236,7 +3259,7 @@ volatile uint8_t *sim_get_reg_base() {
     if (on_poll) on_poll();
     return registers.data();
 }
-uint32_t sim_get_physical_core_id() { return 0; }
+uint32_t sim_get_physical_core_id() { return simulated_physical_core_id; }
 uint64_t platform_ssbuf_hardware_base_address() { return reinterpret_cast<uint64_t>(startup_ssbuf.data()); }
 uint32_t get_aicore_profiling_flag() { return 0; }
 ChipSwimlaneActiveHead *get_chip_swimlane_aicore_head() { return nullptr; }
