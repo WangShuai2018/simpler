@@ -15,6 +15,8 @@ cross-chain edges j -> L+j whenever chain-0 index j is a multiple of G.
 - Correctness runs it under the original percounter schedule (free-for-all, policy
   ALL) and under task-to-die pinning (TASK_PIN), both checked against the same
   topological-order model: pinning tasks to dies must not change the result.
+- A per-task die mask (die_pin_die1_tasks) must give the same result for the
+  split pinning and for pinnings no split can express.
 - The benchmark (manual, a5 only) runs the whole device under free-for-all vs
   TASK_PIN and reports the difference from the on-chip aicore_wall marker.
 
@@ -102,7 +104,19 @@ def _chain_golden(chain_len, cross_stride):
     return val
 
 
-def _run_chain(worker, handle, buf, host, chain_len, cross_stride, *, policy=_DIE_SCHED_ALL, split=0, output_prefix=None):
+def _run_chain(
+    worker,
+    handle,
+    buf,
+    host,
+    chain_len,
+    cross_stride,
+    *,
+    policy=_DIE_SCHED_ALL,
+    split=0,
+    die1_tasks=(),
+    output_prefix=None,
+):
     worker.copy_to(buf, host)
     args = TaskArgs()
     args.add_tensor(buf.tensor(shapes=(2 * chain_len + 1, _TILE), dtype=DataType.FLOAT32), TensorArgType.INOUT)
@@ -111,6 +125,7 @@ def _run_chain(worker, handle, buf, host, chain_len, cross_stride, *, policy=_DI
     config = CallConfig()
     config.die_sched_policy = policy
     config.die_pin_split = split
+    config.die_pin_die1_tasks = list(die1_tasks)
     if output_prefix is not None:
         config.output_prefix = str(output_prefix)
     worker.run(handle, args, config)
@@ -171,6 +186,37 @@ def test_die_chain_task_pin_matches(st_platform, st_device_ids):
             worker, handle, buf, host, chain_len, cross_stride, policy=_DIE_SCHED_TASK_PIN, split=chain_len
         )
         _assert_chain_golden(out, chain_len, _chain_golden(chain_len, cross_stride))
+    finally:
+        if buf is not None:
+            worker.free(buf)
+        worker.close()
+
+
+def test_die_chain_task_pin_mask_matches(st_platform, st_device_ids):
+    if st_platform != "a5":
+        pytest.skip("TASK_PIN pins tasks to die 1; single-die sim would never draw them")
+    chain_len, cross_stride = 20, 5
+    golden = _chain_golden(chain_len, cross_stride)
+    worker = Worker(level=2, platform=st_platform, runtime="percounter", device_id=int(st_device_ids[0]))
+    buf = None
+    try:
+        handle = worker.register(_build_chain_callable(st_platform))
+        worker.init()
+        host = _chain_input(chain_len)
+        buf = worker.malloc(host.nbytes)
+        pinnings = {
+            "chain 1 on die 1, the split=L pinning": range(chain_len, 2 * chain_len),
+            "chain 0 on die 1, which no split expresses": range(chain_len),
+            "odd ids on die 1, every chain edge crosses dies": range(1, 2 * chain_len, 2),
+        }
+        for name, die1 in pinnings.items():
+            out = _run_chain(
+                worker, handle, buf, host, chain_len, cross_stride, policy=_DIE_SCHED_TASK_PIN, die1_tasks=die1
+            )
+            try:
+                _assert_chain_golden(out, chain_len, golden)
+            except AssertionError as error:
+                raise AssertionError(f"{name}: {error}") from error
     finally:
         if buf is not None:
             worker.free(buf)
