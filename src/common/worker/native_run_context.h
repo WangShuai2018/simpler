@@ -34,6 +34,17 @@ template <typename Runner>
 struct NativeRunContext {
     static constexpr uint64_t kMagic = kNativeRunContextMagic;
 
+    static HostApi::ClusterSelection cluster_selection_of(const CallConfig &config) noexcept {
+        static_assert(
+            HostApi::ClusterSelection::kDiePinMaskWords == static_cast<size_t>(DIE_PIN_MASK_WORDS),
+            "die_pin_mask width drift"
+        );
+        HostApi::ClusterSelection selection{config.die_sched_policy, config.aic_cluster_count, config.die_pin_split, {}};
+        for (size_t i = 0; i < HostApi::ClusterSelection::kDiePinMaskWords; ++i)
+            selection.die_pin_mask[i] = config.die_pin_mask[i];
+        return selection;
+    }
+
     NativeRunContext(
         Runner *runner_in, const CallConfig &config_in, uint64_t trace_hid_in, const NativeRunDescriptor &descriptor_in,
         const HostApiOps *host_api_ops
@@ -54,7 +65,7 @@ struct NativeRunContext {
         host_api(
             runner_in, descriptor_in.pipeline_slot, banks_in, descriptor_in.run_epoch, host_api_ops,
             HostApi::DiagnosticConfig{static_cast<uint32_t>(config_in.enable_chip_swimlane), config_in.enable_pmu > 0},
-            HostApi::ClusterSelection{config_in.die_sched_policy, config_in.aic_cluster_count, config_in.die_pin_split}
+            cluster_selection_of(config_in)
         ),
         trace_hid(trace_hid_in) {
         // Publish the storage tag only after every potentially-throwing member

@@ -162,6 +162,12 @@ runs on die 0, the rest on die 1. Task id is submission order, which `build_grap
 mints as a topological order, so this is a stable per-task label. It leaves
 `control.die_sched_policy` at ALL — the active-set path above stays inert.
 
+Instead of a split, `CallConfig.die_pin_mask` (one bit per task id, ids 0–1023;
+Python `CallConfig.die_pin_die1_tasks`) can name the die-1 tasks directly, so a
+pinning need not be a prefix of the id order. Exactly one of the two is set; a
+graph with more tasks than the mask covers is refused. The rest of the path is
+unchanged: `build_tables` groups each list by die whatever the assignment.
+
 The label rides into the tables as `TaskInput::affinity_die`, which
 `select_percounter_state` fills by id. `build_tables` sorts each list by
 `(affinity_die, schedule rank)` so one die's tasks form a contiguous run, then

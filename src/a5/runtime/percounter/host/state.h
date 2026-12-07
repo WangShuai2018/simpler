@@ -163,6 +163,14 @@ inline StateSelection select_percounter_state(
     const uint32_t launch_clusters = static_cast<uint32_t>(runtime->get_worker_count() / PLATFORM_CORES_PER_BLOCKDIM);
     uint32_t plan_clusters = launch_clusters;
     const bool pins_tasks = selection.die_sched_policy == static_cast<int32_t>(PercounterDiePolicy::TASK_PIN);
+    const bool pins_by_mask = pins_tasks && selection.die_pin_mask_any();
+    if (pins_by_mask && task_count > HostApi::ClusterSelection::kDiePinMaskWords * 64) {
+        LOG_ERROR(
+            "A5 percounter: die_pin_mask covers %zu task ids but the graph has %zu tasks",
+            HostApi::ClusterSelection::kDiePinMaskWords * 64, task_count
+        );
+        return StateSelection::FAILED;
+    }
     if (selection.die_sched_policy != 0) {
         if (runtime->dev.chip_swimlane_level >= 2) {
             LOG_ERROR("A5 percounter: die scheduling is unsupported with chip swimlane level >= 2");
@@ -381,12 +389,13 @@ inline StateSelection select_percounter_state(
         return false;
     };
     if (pins_tasks) {
-        // Host-side TASK_PIN: ids below the split run on die 0, the rest on die 1.
-        // Task id is submission order, which build_graph mints as a topological
-        // order, so this is a stable per-task rule the lanes honor through segments.
+        // Host-side TASK_PIN: a nonempty die_pin_mask names the die-1 ids; otherwise
+        // ids below the split run on die 0 and the rest on die 1. Task id is
+        // submission order, which build_graph mints as a topological order, so either
+        // is a stable per-task rule the lanes honor through segments.
         const uint32_t split = static_cast<uint32_t>(selection.die_pin_split);
         for (size_t id = 0; id < task_count; ++id)
-            inputs[id].affinity_die = id < split ? 0u : 1u;
+            inputs[id].affinity_die = pins_by_mask ? selection.die_pin_mask_die(id) : (id < split ? 0u : 1u);
     }
     if (!build_tables(
             inputs.data(), task_count, layout, host_base, device_base, plan_clusters, external, &build, graph_plan, true,

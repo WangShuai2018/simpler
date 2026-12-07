@@ -349,13 +349,28 @@ public:
         bool pmu_enabled;
     };
 
-    // CallConfig.die_sched_policy / aic_cluster_count / die_pin_split of this
-    // bind's run. Binds without a run, and runtimes other than A5 percounter, see
-    // all zeros. die_pin_split is read only when die_sched_policy is TASK_PIN.
+    // CallConfig.die_sched_policy / aic_cluster_count / die_pin_split /
+    // die_pin_mask of this bind's run. Binds without a run, and runtimes other
+    // than A5 percounter, see all zeros. die_pin_split and die_pin_mask are read
+    // only when die_sched_policy is TASK_PIN, where exactly one of them is set.
     struct ClusterSelection {
+        static constexpr size_t kDiePinMaskWords = 16;
         int32_t die_sched_policy;
         int32_t cluster_count;
         int32_t die_pin_split;
+        uint64_t die_pin_mask[kDiePinMaskWords];
+
+        bool die_pin_mask_any() const noexcept {
+            for (size_t i = 0; i < kDiePinMaskWords; ++i) {
+                if (die_pin_mask[i] != 0) return true;
+            }
+            return false;
+        }
+
+        // Die of task `id` under the mask; ids the mask does not cover are die 0.
+        uint32_t die_pin_mask_die(size_t id) const noexcept {
+            return id < kDiePinMaskWords * 64 && ((die_pin_mask[id / 64] >> (id % 64)) & 1U) != 0 ? 1u : 0u;
+        }
     };
 
     // Native runs supply their own selection before bind. Registration and
