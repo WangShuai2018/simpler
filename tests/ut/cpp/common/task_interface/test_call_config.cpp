@@ -19,7 +19,10 @@
 // Wire contract: parent and forked child move CallConfig with one memcpy.
 TEST(CallConfig, WireLayoutMatchesConstant) {
     EXPECT_EQ(sizeof(RuntimeEnv), RUNTIME_ENV_UINT64_FIELD_COUNT * sizeof(uint64_t));
-    EXPECT_EQ(sizeof(CallConfig), 6 * sizeof(int32_t) + RUNTIME_ENV_UINT64_FIELD_COUNT * sizeof(uint64_t) + 1024);
+    EXPECT_EQ(
+        sizeof(CallConfig), 9 * sizeof(int32_t) + DIE_PIN_MASK_WORDS * sizeof(uint64_t) +
+                                RUNTIME_ENV_UINT64_FIELD_COUNT * sizeof(uint64_t) + 1024
+    );
 }
 
 TEST(CallConfig, RuntimeEnvDefaultsAreUnset) {
@@ -86,4 +89,46 @@ TEST(CallConfig, RejectsInvalidValuesAtNonZeroRing) {
     cfg = CallConfig{};
     cfg.runtime_env.ring_dep_pool[1] = static_cast<uint64_t>(INT32_MAX) + 1;
     EXPECT_THROW(cfg.validate(), std::invalid_argument);
+}
+
+TEST(CallConfig, TaskPinAcceptsSplitOrMask) {
+    CallConfig cfg;
+    cfg.die_sched_policy = static_cast<int32_t>(DieSchedPolicy::TASK_PIN);
+    cfg.die_pin_split = 23;
+    EXPECT_NO_THROW(cfg.validate());
+
+    cfg = CallConfig{};
+    cfg.die_sched_policy = static_cast<int32_t>(DieSchedPolicy::TASK_PIN);
+    const int32_t die1[] = {16, 18, 19, 25, 26, DIE_PIN_MASK_TASKS - 1};
+    for (int32_t id : die1)
+        cfg.pin_task_to_die1(id);
+    EXPECT_NO_THROW(cfg.validate());
+    EXPECT_TRUE(cfg.die_pin_mask_any());
+    EXPECT_TRUE(cfg.die_pin_on_die1(16));
+    EXPECT_TRUE(cfg.die_pin_on_die1(DIE_PIN_MASK_TASKS - 1));
+    EXPECT_FALSE(cfg.die_pin_on_die1(17));
+    EXPECT_FALSE(cfg.die_pin_on_die1(-1));
+    EXPECT_FALSE(cfg.die_pin_on_die1(DIE_PIN_MASK_TASKS));
+}
+
+TEST(CallConfig, TaskPinRejectsBothOrNeither) {
+    CallConfig cfg;
+    cfg.die_sched_policy = static_cast<int32_t>(DieSchedPolicy::TASK_PIN);
+    EXPECT_THROW(cfg.validate(), std::invalid_argument);
+    cfg.die_pin_split = 23;
+    cfg.pin_task_to_die1(25);
+    EXPECT_THROW(cfg.validate(), std::invalid_argument);
+}
+
+TEST(CallConfig, DiePinMaskRequiresTaskPin) {
+    CallConfig cfg;
+    cfg.pin_task_to_die1(25);
+    EXPECT_THROW(cfg.validate(), std::invalid_argument);
+}
+
+TEST(CallConfig, PinTaskRejectsOutOfRangeId) {
+    CallConfig cfg;
+    EXPECT_THROW(cfg.pin_task_to_die1(-1), std::invalid_argument);
+    EXPECT_THROW(cfg.pin_task_to_die1(DIE_PIN_MASK_TASKS), std::invalid_argument);
+    EXPECT_FALSE(cfg.die_pin_mask_any());
 }
