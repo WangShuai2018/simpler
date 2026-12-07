@@ -1316,8 +1316,7 @@ inline __aicore__ void percounter_claim(const LaneConfig &cfg, PercounterLaneSta
  * exhaustion proves nothing there, and only the claim cursor passing the
  * boundary does. Passing it means this lane took its block or owns none, and
  * the revisit path never returns to a static boundary. A boundary pinned to the
- * other die is released from the start: the claim scan never draws from it. It
- * is released on its first visit, so only that visit reads the die tag.
+ * other die is released from the start: the claim scan never draws from it.
  */
 inline __aicore__ uint32_t percounter_source_floor(const LaneConfig &cfg, PercounterSource &source, bool mix_only) {
     const uint32_t list = cfg.cluster_lane == 0 ? 0 : 1;
@@ -1326,9 +1325,7 @@ inline __aicore__ uint32_t percounter_source_floor(const LaneConfig &cfg, Percou
         const uint32_t index = cursor.segment;
         uint32_t blocks = cursor.block_count;
         uint32_t task = 0;
-        bool other_die = false;
         if (blocks == 0) {
-            other_die = percounter_segment_on_other_die(cfg, index, percounter_own_die());
             const uint64_t shape = source.loaded_segment == index - cfg.segment_begin[list] ?
                                        source.task_shape :
                                        percounter_gm_read(cfg.segments[index].task_shape);
@@ -1341,7 +1338,7 @@ inline __aicore__ uint32_t percounter_source_floor(const LaneConfig &cfg, Percou
                 (shape & (uint64_t{8} << 32)) != 0, blocks
             );
         }
-        const bool released = other_die ||
+        const bool released = percounter_segment_on_other_die(cfg, index, percounter_own_die()) ||
                               (cursor.statically_assigned ?
                                    source.segment > index - cfg.segment_begin[list] :
                                    percounter_claim_exhausted(percounter_claim_closed(cfg, index - list)));
