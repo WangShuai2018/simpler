@@ -735,7 +735,12 @@ inline bool build_tables(
         sinks[sink_count++] = id;
     }
 
-    if (enable_terminal && may_defer && graph.invocation_count == 0 && task_count > 0) {
+    // The terminal pipeline spreads its steps over every launched cluster and
+    // bypasses segment die tags, so a TASK_PIN graph keeps its suffix in segments.
+    const bool pins_dies = std::any_of(tasks, tasks + task_count, [](const TaskInput &task) {
+        return task.affinity_die != PERCOUNTER_DIE_ANY;
+    });
+    if (enable_terminal && !pins_dies && may_defer && graph.invocation_count == 0 && task_count > 0) {
         const auto plan = plan_proven_terminal_pipeline(tasks, task_count, clusters, may_defer);
         if (plan && plan->steps.size() <= std::size(control->terminal.steps) &&
             plan->prerequisites.size() <= std::size(control->terminal.prerequisites)) {

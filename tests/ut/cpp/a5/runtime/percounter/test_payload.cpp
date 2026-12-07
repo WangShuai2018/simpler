@@ -2335,6 +2335,38 @@ TEST(PercounterAcquire, TerminalPipelineRequiresClosedSuffixAndKeepsIndependentI
     EXPECT_FALSE(plan_terminal_pipeline(inputs.data(), inputs.size(), 2));
 }
 
+TEST(PercounterAcquire, TerminalPipelineYieldsToPinnedDies) {
+    const int32_t before_vector[] = {0};
+    const int32_t before_mix[] = {2};
+    const int32_t before_sink[] = {1, 3};
+    auto vector = task(2, 4);
+    vector.fanin_ids = before_vector;
+    vector.fanin_count = 1;
+    auto mix = task(7, 2);
+    mix.fanin_ids = before_mix;
+    mix.fanin_count = 1;
+    auto sink = task(7, 2);
+    sink.fanin_ids = before_sink;
+    sink.fanin_count = 2;
+    std::vector<TaskInput> inputs{task(7, 2, true), task(2, 3), vector, mix, sink};
+    for (size_t id = 0; id < inputs.size(); ++id)
+        inputs[id].affinity_die = id < 3 ? 0U : 1U;
+    Fixture f(inputs, 2, {}, false, true, synchronous_task);
+    EXPECT_EQ(f.control->terminal.step_count, 0U);
+    EXPECT_EQ(f.control->order_count[1], 5U);
+    EXPECT_EQ(f.control->mix_task_count, 3U);
+    const auto *segments = f.cfg[0].segments;
+    std::vector<uint32_t> boundary_die(inputs.size(), PERCOUNTER_DIE_ANY);
+    for (uint32_t l = 0; l < PERCOUNTER_LIST_COUNT; ++l) {
+        for (uint64_t s = 0; s < f.control->segment_count[l]; ++s) {
+            const auto &segment = segments[f.control->segment_begin[l] + s];
+            if (segment.task_shape != 0) boundary_die[segment.task_shape & 0xFFFFFFFFU] = segment.die;
+        }
+    }
+    for (const uint32_t id : {0U, 2U, 3U, 4U})
+        EXPECT_EQ(boundary_die[id], inputs[id].affinity_die) << "task " << id;
+}
+
 TEST(PercounterAcquire, TerminalPipelinePreservesDeferredPrefixProgress) {
     const int32_t required = 0;
     const int32_t vector_id = 2;

@@ -179,6 +179,9 @@ reserves. On the lane, `run_percounter_lane` computes `own_die = physical_core_i
 / 54` and skips any segment whose die is neither `PERCOUNTER_DIE_ANY` nor its own,
 so a die draws only its own tasks. Cross-die edges (e.g. chain 0 feeding chain 1)
 need no special handling: they resolve through the usual GM fanin counters.
+The terminal pipeline places its steps over every launched cluster without
+reading segment tags, so `build_tables` does not plan one when any task carries
+a die; a pinned suffix stays in die-tagged segments like every other task.
 
 Because `TASK_PIN` pins some tasks to die 1, it needs the launch to span both
 dies and is hardware-only; on single-die sim those tasks would never be drawn.
